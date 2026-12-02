@@ -21,7 +21,8 @@ theme_rep <- theme_bw(base_size = 8, base_family = "Verdana") +
   theme(panel.grid.minor = element_blank(), panel.grid.major = element_line(colour = "grey92"),
         strip.background = element_blank(), strip.text = element_text(hjust = 0, size = 8),
         legend.position = "bottom", legend.margin = margin(0, 0, 0, 0))
-cols_d <- c("Schools over ground" = "grey15", "Model current" = "#0072B2", "Swimming" = "#D55E00")
+cols_d <- c("Displacement over ground (SOG)" = "grey15", "Current displacement (model)" = "#0072B2",
+            "Displacement through water (STW)" = "#D55E00")
 cols_s <- c(ST90 = "#0072B2", SU90 = "#D55E00")
 sets <- c(`(a) SU90, October 2025` = "output", `(b) ST90, June-July 2026` = "output_ST90", `(c) SU90, June-July 2026` = "output_SU90_2026")
 
@@ -68,20 +69,29 @@ save_fig(p42, "Figure_42_smoothing.png", 6.8)
 # ---- Figure 43: drift, current and swimming --------------------------------------------------------
 est <- rbindlist(lapply(names(sets), function(s) {
   x <- fread(file.path(sets[[s]], "migration/cmems_estimates.csv"))
-  rbind(x[grepl("^Schools", model)][, what := "Schools over ground"], x[grepl("^CMEMS current at schools", model)][, what := "Model current"],
-        x[grepl("^Swimming = ", model)][, what := "Swimming"])[, set := s]
+  rbind(x[grepl("^Schools", model)][, what := names(cols_d)[1]], x[grepl("^CMEMS current at schools", model)][, what := names(cols_d)[2]],
+        x[grepl("^Swimming = ", model)][, what := names(cols_d)[3]])[, set := s]
 }))
 est[, `:=`(set = factor(set, names(sets)), what = factor(what, names(cols_d)), e = vx * 86.4, n = vy * 86.4)]
-lim <- 13.5
-rings <- CJ(r = c(5, 10), a = seq(0, 2 * pi, length = 120))[, `:=`(x = r * sin(a), y = r * cos(a))]
+# 95% bootstrap interval of each arrow as a shaded sector: speed (radius) x direction (angle)
+sector <- function(lo, hi, d0, d1) {
+  span <- (d1 - d0) %% 360
+  a <- (d0 + seq(0, span, length = 60)) * pi / 180
+  data.table(x = c(lo * sin(a), rev(hi * sin(a))), y = c(lo * cos(a), rev(hi * cos(a))))
+}
+sec <- est[, sector(speed_lo * 86.4, speed_hi * 86.4, dir_lo, dir_hi), by = .(set, what)]
+lim <- ceiling(max(est$speed_hi * 86.4)) + 1
+rings <- CJ(r = c(5, 10, 15, 20), a = seq(0, 2 * pi, length = 120))[, `:=`(x = r * sin(a), y = r * cos(a))]
 p43 <- ggplot(est) +
   geom_path(data = rings, aes(x, y, group = r), colour = "grey85", linewidth = 0.3) +
   geom_hline(yintercept = 0, colour = "grey85", linewidth = 0.3) + geom_vline(xintercept = 0, colour = "grey85", linewidth = 0.3) +
-  geom_text(data = data.table(y = c(5.7, 10.7), l = c("5", "10 km/day")), aes(0.4, y, label = l), hjust = 0, size = 2.2,
+  geom_polygon(data = sec, aes(x, y, fill = what, group = what), alpha = 0.18, colour = NA) +
+  geom_text(data = data.table(y = c(5.7, 10.7, 15.7, 20.7), l = c("5", "10", "15", "20 km/day")), aes(0.4, y, label = l), hjust = 0, size = 2.2,
             family = "Verdana", colour = "grey40") +
   geom_segment(aes(0, 0, xend = e, yend = n, colour = what), arrow = arrow(length = unit(1.8, "mm"), type = "closed"), linewidth = 0.7) +
   facet_wrap(~ set) + coord_equal(xlim = c(-lim, lim), ylim = c(-lim, lim)) +
-  scale_colour_manual(values = cols_d, name = NULL) +
+  scale_colour_manual(values = cols_d, name = NULL) + scale_fill_manual(values = cols_d, name = NULL) +
+  guides(colour = guide_legend(nrow = 2), fill = guide_legend(nrow = 2)) +
   labs(x = "East (km/day)", y = "North (km/day)") + theme_rep
 save_fig(p43, "Figure_43_drift_current_swimming.png", 7.6)
 
@@ -91,11 +101,13 @@ hb <- cfg$vert_beam_half; tilts <- c(ST90 = -4, SU90 = -9)
 rr <- seq(0, 600, 10)
 beam <- rbindlist(lapply(names(tilts), function(s) data.table(sonar = s, r = rr, centre = rr * sin(-tilts[[s]] * pi / 180),
   lo = pmax(rr * sin(-(tilts[[s]] + hb) * pi / 180), 0), hi = rr * sin(-(tilts[[s]] - hb) * pi / 180))))
-pg <- rbind(pr[, .(id = .I, r = range_m_st, depth = depth_st, sonar = "ST90")], pr[, .(id = .I, r = range_m_su, depth = depth_su, sonar = "SU90")])
+pg <- rbind(pr[, .(id = .I, r = range_m_st, depth = depth_st, area = Area_st, sonar = "ST90")],
+            pr[, .(id = .I, r = range_m_su, depth = depth_su, area = Area_su, sonar = "SU90")])[order(area)]   # large schools on top
 p44 <- ggplot() +
   geom_ribbon(data = beam, aes(r, ymin = lo, ymax = hi, fill = sonar), alpha = 0.15) +
   geom_line(data = pg, aes(r, depth, group = id), colour = "grey75", linewidth = 0.12) +
-  geom_point(data = pg, aes(r, depth, colour = sonar, shape = sonar), size = 0.7) +
+  geom_point(data = pg, aes(r, depth, colour = sonar, shape = sonar, size = area), alpha = 0.7) +
+  scale_size_area(max_size = 3.2, breaks = c(2000, 5000, 10000, 20000), labels = scales::comma, name = "School area (m²)") +
   geom_line(data = beam, aes(r, centre, colour = sonar), linetype = 2, linewidth = 0.4) +
   scale_y_reverse() + scale_colour_manual(values = cols_s, name = NULL) + scale_fill_manual(values = cols_s, name = NULL) +
   scale_shape_manual(values = c(ST90 = 16, SU90 = 17), name = NULL) +
